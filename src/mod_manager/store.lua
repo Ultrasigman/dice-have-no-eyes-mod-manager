@@ -1,9 +1,18 @@
 local fs = love.filesystem
 local platform = require("src.mod_manager.platform")
+local github = require("src.mod_manager.github")
 local store = {zip_limit = 4 * 1024 * 1024}
 local lua_limit = 2 * 1024 * 1024
 local disabled = "mod-manager/disabled/"
 local zip_mount = "mod-manager/import-view"
+
+local function release_path(path)
+	return "mod-manager/releases/" .. path .. ".txt"
+end
+
+local function digest(source)
+	return love.data.encode("string", "hex", love.data.hash("sha256", source))
+end
 
 local known = {
 	["src/game_state.lua"] = {"Animation Speed", "-- Animation Speed for Dice Have No Eyes."},
@@ -40,6 +49,23 @@ local function stamp(path)
 	if not info then return end
 	if info.type ~= "file" then return info.type end
 	return info.size .. ":" .. info.modtime
+end
+
+local function installed_digest(path)
+	if not is_local(path) then return end
+	local source = fs.read(path, lua_limit + 1)
+	if source and #source <= lua_limit then return digest(source) end
+end
+
+local function read_release(path)
+	local text = fs.read(release_path(path), 512)
+	if not text then return end
+	local repository, tag, hash = text:match("^([^\n]+)\n([^\n]+)\n([0-9a-f]+)\n$")
+	if repository and github.repository("https://github.com/" .. repository) == repository
+		and github.valid_tag(tag) and #hash == 64
+	then
+		return {repository = repository, tag = tag, digest = hash}
+	end
 end
 
 local function walk(root, visit)
@@ -81,10 +107,21 @@ function store.scan()
 	walk(disabled .. "src", function(path, info)
 		if info.type == "file" then scan_entry(entries, path:sub(#disabled + 1), false) end
 	end)
+	for path, entry in pairs(entries) do
+		entry.release_stamp = stamp(release_path(path))
+		if entry.release_stamp then
+			local release = read_release(path)
+			if release and installed_digest(entry.active and path or disabled .. path) == release.digest then
+				entry.release = release
+			else
+				entry.unknown_release = true
+			end
+		end
+	end
 	return entries
 end
 
-local function import_archive(bytes, entries, check_build)
+local function import_archive(bytes, check_build)
 	if type(bytes) ~= "string" or #bytes < 22 or #bytes > store.zip_limit or fs.getInfo(zip_mount) then
 		return nil, "bad_zip"
 	end
@@ -101,7 +138,6 @@ local function import_archive(bytes, entries, check_build)
 			assert(#source == info.size, "incomplete ZIP entry")
 		end)
 		if not source or source:byte(1) == 27 or not loadstring(source, "@" .. path) then return nil, "bad_zip" end
-		if entries[path] or stamp(path) or stamp(disabled .. path) then return nil, "conflict" end
 		if check_build then
 			local _, build = ("\n" .. source):match("\n[ \t]*local[ \t]+supported_build[ \t]*=[ \t]*(['\"])([%w%.%-]+)%1")
 			if build and build ~= BUILD_ID then return nil, "github_build" end
@@ -113,18 +149,54 @@ local function import_archive(bytes, entries, check_build)
 	return entry, problem
 end
 
-function store.import_zip(bytes, entries)
-	return import_archive(bytes, entries, false)
+local function new_entry(entry, entries)
+	local path = entry.path
+	if entries[path] or stamp(path) or stamp(disabled .. path) then return nil, "conflict" end
+	entry.release_stamp = stamp(release_path(path))
+	return entry
 end
 
-function store.import_release(bytes, entries)
+function store.import_zip(bytes, entries)
+	local entry, reason = import_archive(bytes, false)
+	if not entry then return nil, reason end
+	return new_entry(entry, entries)
+end
+
+function store.import_release(bytes, entries, repository, tag, replacing)
 	if type(bytes) ~= "string" or bytes:sub(1, 4) ~= "PK\3\4" then return nil, "github_layout" end
-	local entry, reason = import_archive(bytes, entries, true)
-	return entry, reason == "bad_zip" and "github_layout" or reason
+	if type(repository) ~= "string" or github.repository("https://github.com/" .. repository) ~= repository
+		or not github.valid_tag(tag)
+	then
+		return nil, "github_layout"
+	end
+	local entry, reason = import_archive(bytes, true)
+	if not entry then return nil, reason == "bad_zip" and "github_layout" or reason end
+	local path = entry.path
+	local current = entries[path]
+	local release = {repository = repository, tag = tag, digest = digest(entry.source)}
+	if replacing and current ~= replacing then return nil, "github_update_path" end
+	if current then
+		if current.source or current.pending_release or current.removing or (current.active and current.stored) then
+			return nil, "conflict"
+		end
+		local local_digest = installed_digest(current.active and path or disabled .. path)
+		if replacing then
+			if not current.release or current.release.repository ~= repository or local_digest ~= current.release.digest then
+				return nil, "github_changed"
+			end
+			current.source = entry.source
+		elseif current.release or local_digest ~= release.digest then
+			return nil, "conflict"
+		end
+		current.pending_release = release
+		return current
+	end
+	entry.pending_release = release
+	return new_entry(entry, entries)
 end
 
 function store.changed(entry)
-	return entry.removing or entry.source ~= nil or entry.wanted ~= (entry.active ~= nil)
+	return entry.removing or entry.source ~= nil or entry.pending_release ~= nil or entry.wanted ~= (entry.active ~= nil)
 end
 
 local function move(from, to)
@@ -149,25 +221,52 @@ function store.apply(entries)
 	end
 	table.sort(pending, function(a, b) return a.path < b.path end)
 	local moved, temporary, deletions = {}, {}, {}
+	local function relocate(from, to)
+		move(from, to)
+		moved[#moved + 1] = {from = from, to = to}
+	end
+	local function stash(from)
+		local to = staging_path()
+		relocate(from, to)
+		deletions[#deletions + 1] = to
+	end
+	local function write(from_bytes, to)
+		local from = staging_path()
+		temporary[#temporary + 1] = from
+		assert(fs.write(from, from_bytes))
+		relocate(from, to)
+	end
 	local ok, reason = pcall(function()
 		for _, entry in ipairs(pending) do
 			assert(not (entry.active and entry.stored), entry.path)
 			assert(stamp(entry.path) == entry.active and stamp(disabled .. entry.path) == entry.stored,
 				"mod files changed: " .. entry.path)
+			assert(stamp(release_path(entry.path)) == entry.release_stamp, "release record changed: " .. entry.path)
+			if entry.pending_release and (entry.active or entry.stored) then
+				local from = entry.active and entry.path or disabled .. entry.path
+				local expected = entry.release or entry.pending_release
+				assert(installed_digest(from) == expected.digest, "mod contents changed: " .. entry.path)
+			end
 		end
 		for _, entry in ipairs(pending) do
 			local from = entry.active and entry.path or disabled .. entry.path
 			local to = entry.wanted and entry.path or disabled .. entry.path
 			if entry.removing then
-				to = staging_path()
-				deletions[#deletions + 1] = to
+				stash(from)
 			elseif entry.source then
-				from = staging_path()
-				temporary[#temporary + 1] = from
-				assert(fs.write(from, entry.source))
+				if entry.active or entry.stored then stash(from) end
+				write(entry.source, to)
+			elseif from ~= to then
+				relocate(from, to)
 			end
-			move(from, to)
-			moved[#moved + 1] = {from = from, to = to}
+			local record = release_path(entry.path)
+			if entry.release_stamp and (entry.removing or entry.source or entry.pending_release) then
+				stash(record)
+			end
+			if entry.pending_release and not entry.removing then
+				local origin = entry.pending_release
+				write(("%s\n%s\n%s\n"):format(origin.repository, origin.tag, origin.digest), record)
+			end
 		end
 	end)
 	if not ok then

@@ -32,6 +32,15 @@ local text = {
 		github_integrity = "The downloaded ZIP does not match the published release file.",
 		github_build = "The mod declares a different game build.",
 		github_ready = "Release verified. Apply and restart to install it.",
+		check_updates = "Check for updates", update_all = "Update all", update_to = "Update to %s",
+		update_staged = "Ready for %s", update_checking = "Checking…", update_downloading = "Downloading…",
+		update_latest = "Up to date", update_untracked = "Import a mod from GitHub to track its updates.",
+		update_actions = "The downloaded updates will be installed after restarting.",
+		update_error = "Check failed", update_timeout = "Timed out", update_network = "Network error",
+		update_limited = "GitHub rate limit", update_changed = "File changed locally",
+		update_incompatible = "Incompatible game build", update_unavailable = "Release unavailable",
+		update_failed = "Download failed", update_zip = "Invalid release ZIP", update_version = "Unrecognized version",
+		github_timeout = "The GitHub request timed out. Try again later.",
 	},
 	ru = {
 		title = "Моды", back = "Назад", import = "Выбрать ZIP…", apply = "Применить и перезапустить",
@@ -60,6 +69,15 @@ local text = {
 		github_integrity = "Скачанный ZIP не совпадает с опубликованным файлом релиза.",
 		github_build = "Мод рассчитан на другую сборку игры.",
 		github_ready = "Релиз проверен. Примени изменения и перезапусти игру, чтобы установить его.",
+		check_updates = "Проверить обновления", update_all = "Обновить все", update_to = "Обновить до %s",
+		update_staged = "Готово к %s", update_checking = "Проверяем…", update_downloading = "Скачиваем…",
+		update_latest = "Актуальная версия", update_untracked = "Импортируй мод из GitHub, чтобы проверять его обновления.",
+		update_actions = "Скачанные обновления установятся после перезапуска.",
+		update_error = "Ошибка проверки", update_timeout = "Тайм-аут", update_network = "Ошибка сети",
+		update_limited = "Лимит GitHub", update_changed = "Файл изменён вручную",
+		update_incompatible = "Другая сборка игры", update_unavailable = "Релиз недоступен",
+		update_failed = "Ошибка загрузки", update_zip = "Некорректный ZIP", update_version = "Неизвестный формат версии",
+		github_timeout = "GitHub не ответил вовремя. Попробуй позже.",
 	},
 }
 
@@ -93,7 +111,7 @@ end
 local function button(state, args)
 	return state.k:add_from_system("ui", {
 		click_type = "rect",
-		order = 1,
+		order = args.order or 1,
 		pos = vec2(args.x, args.y),
 		size = vec2(args.width, args.height or 30),
 		keyboard_button = args.key,
@@ -137,6 +155,24 @@ local function draw_trash(w, h)
 	lg.pop()
 end
 
+local function repository_button(state, repository, x, y, width)
+	local url = "https://github.com/" .. repository
+	return state.k:add_from_system("ui", {
+		click_type = "rect", order = 2, pos = vec2(x, y), size = vec2(width, 18),
+		click = function()
+			if not state.k.busy_are_you_sure then love.system.openURL(url) end
+		end,
+		draw = function(self)
+			if self.hovered then
+				lg.setColor(0.93, 0.86, 1, 1)
+			else
+				lg.setColor(0.69, 0.63, 0.89, 1)
+			end
+			file_label("github.com/" .. repository, 0, 2, width, 12)
+		end,
+	})
+end
+
 local function connect(controls)
 	for index, item in ipairs(controls) do
 		item.nav_up = controls[index - 1] or controls[#controls]
@@ -157,9 +193,13 @@ end
 
 function state:toggle_removal(entry)
 	self.focus = entry.path
-	if entry.source then
-		self.entries[entry.path] = nil
-		self.focus = nil
+	if entry.source or entry.pending_release then
+		if entry.active or entry.stored then
+			entry.source, entry.pending_release = nil, nil
+		else
+			self.entries[entry.path] = nil
+			self.focus = nil
+		end
 	else
 		entry.removing = not entry.removing
 	end
@@ -221,10 +261,22 @@ function state:paste_github()
 end
 
 local github_worker = [[
-local repository, limit, result = ...
-local release, reason = require("src.mod_manager.github").download(repository, limit)
-result:push(release or {reason = reason})
+local operation, input, limit, result = ...
+local release, reason, retry_at = require("src.mod_manager.github").request(operation, input, limit)
+result:push({release = release, reason = reason, retry_at = retry_at})
 ]]
+
+function state:start_github(job, operation, input)
+	local result = love.thread.newChannel()
+	local thread = love.thread.newThread(love.filesystem.newFileData(github_worker, "mod-manager-github-worker.lua"))
+	thread:start(operation, input, store.zip_limit, result)
+	job.thread, job.result = thread, result
+	self.github_job = job
+end
+
+function state:rate_limited()
+	return self.github_retry_at and os.time() < self.github_retry_at
+end
 
 function state:check_github()
 	local form = self.github_form
@@ -233,16 +285,99 @@ function state:check_github()
 		form.status = "github_wait"
 		return
 	end
+	if self:rate_limited() then
+		form.status = "github_limit"
+		return
+	end
 	local repository = github.repository(form.link)
 	if not repository then
 		form.status = "github_address"
 		return
 	end
-	local result = love.thread.newChannel()
-	local thread = love.thread.newThread(love.filesystem.newFileData(github_worker, "mod-manager-github-worker.lua"))
-	thread:start(repository, store.zip_limit, result)
-	self.github_job = {thread = thread, result = result, form = form}
+	self:start_github({form = form, repository = repository}, "import", repository)
 	form.checking, form.status = true, "github_checking"
+end
+
+local update_errors = {
+	github_timeout = "update_timeout", github_network = "update_network", github_limit = "update_limited",
+	github_public = "update_unavailable", github_no_release = "update_unavailable", github_address = "update_unavailable",
+	github_build = "update_incompatible", github_changed = "update_changed", github_update_path = "update_zip",
+	github_layout = "update_zip", github_release_zip = "update_zip", github_integrity = "update_zip",
+	github_large = "update_zip", github_version = "update_version",
+}
+
+local function update_eligible(entry)
+	return entry.release and not (entry.active and entry.stored) and not entry.removing and not entry.pending_release
+end
+
+function state:advance_updates()
+	local queue = self.update_queue
+	while queue and #queue > 0 do
+		local job = table.remove(queue, 1)
+		local entry = job.entry
+		if not update_eligible(entry) then
+			entry.update_activity = nil
+		elseif self:rate_limited() then
+			entry.update_activity, entry.update_error = nil, "update_limited"
+		else
+			self:start_github(job, job.operation, job.operation == "check" and entry.release.repository or entry.available)
+			return
+		end
+	end
+	self.update_queue = nil
+	self.rebuild = true
+end
+
+function state:request_updates(operation, selected)
+	if self.github_job or self.update_queue then return end
+	local queue = {}
+	for _, entry in pairs(self.entries) do
+		if update_eligible(entry) and (not selected or selected == entry)
+			and (operation == "check" or entry.available)
+		then
+			entry.update_activity = operation == "check" and "update_checking" or "update_downloading"
+			entry.update_error = nil
+			if operation == "check" then entry.available, entry.checked = nil, nil end
+			queue[#queue + 1] = {entry = entry, operation = operation}
+		end
+	end
+	if #queue == 0 then
+		if operation == "check" then self.status = "update_untracked" end
+		return
+	end
+	table.sort(queue, function(a, b) return a.entry.path < b.entry.path end)
+	self.update_queue = queue
+	self.status = nil
+	self:advance_updates()
+	self.rebuild = true
+end
+
+function state:finish_update(job, result)
+	local entry = job.entry
+	if self.entries[entry.path] ~= entry then return end
+	local release, reason = result.release, result.reason
+	entry.update_activity = nil
+	if update_eligible(entry) and release then
+		if job.operation == "check" then
+			local comparison = github.compare_versions(entry.release.tag, release.tag)
+			if comparison == -1 then
+				entry.available = release
+			elseif comparison ~= nil then
+				entry.checked = true
+			else
+				reason = "github_version"
+			end
+		else
+			local updated
+			updated, reason = store.import_release(release.bytes, self.entries, entry.release.repository, release.tag, entry)
+			if updated then self.status = "update_actions" end
+		end
+	end
+	if reason then
+		entry.update_error = update_errors[reason] or (job.operation == "check" and "update_error" or "update_failed")
+	end
+	self.rebuild = true
+	self:advance_updates()
 end
 
 function state:poll_github()
@@ -251,15 +386,22 @@ function state:poll_github()
 	local result = job.result:pop()
 	if not result and job.thread:isRunning() then return end
 	self.github_job = nil
-	if self.github_form ~= job.form then return end
-	job.form.checking = nil
-	if not result or not result.bytes then
-		job.form.status = result and result.reason or "github_network"
+	self.rebuild = true
+	result = result or {reason = "github_network"}
+	if result.retry_at then self.github_retry_at = result.retry_at end
+	if job.entry then
+		self:finish_update(job, result)
 		return
 	end
-	local entry, reason = store.import_release(result.bytes, self.entries)
+	if self.github_form ~= job.form then return end
+	job.form.checking = nil
+	if not result.release then
+		job.form.status = result.reason or "github_network"
+		return
+	end
+	local release = result.release
+	local entry, reason = store.import_release(release.bytes, self.entries, job.repository, release.tag)
 	if entry then
-		entry.release_tag = result.tag
 		self:close_github()
 		self:stage_entry(entry, "github_ready")
 	else
@@ -291,7 +433,7 @@ function state:request_back()
 end
 
 function state:request_apply()
-	if self.k.busy_are_you_sure then return end
+	if self.k.busy_are_you_sure or self.update_queue then return end
 	local count, imported, removing = self:count_pending()
 	if count == 0 then return end
 	local l = words()
@@ -371,7 +513,7 @@ function state:build()
 
 	local width = math.min(w - 64, 680)
 	local left = (w - width) / 2
-	local row_height = math.min(50, (h - 188) / page_size - 5)
+	local row_height = math.min(64, (h - 203) / page_size - 5)
 	local rows = {}
 	for _, entry in pairs(self.entries) do rows[#rows + 1] = entry end
 	table.sort(rows, function(a, b) return a.path < b.path end)
@@ -381,7 +523,9 @@ function state:build()
 	end
 	self.page = math.clamp(self.page, 1, self.pages)
 	local first = (self.page - 1) * page_size + 1
-	local nav, removal_buttons, focus = {}, {}, nil
+	local nav, row_actions, focus = {}, {}, nil
+	local can_update_all = false
+	local busy = self.github_job or self.update_queue
 	local function add(control)
 		nav[#nav + 1] = control
 		return control
@@ -389,6 +533,10 @@ function state:build()
 
 	self.back = add(text_button(self, l.back, left, 32, 100, function() self:request_back() end, "escape", "b"))
 	if platform.choose_zip then
+		if not busy then
+			add(text_button(self, l.check_updates, left + width - 218, 32, 218,
+				function() self:request_updates("check") end))
+		end
 		add(text_button(self, l.github, left + width - 345, 76, 185, function() self:open_github() end))
 		add(text_button(self, l.import, left + width - 150, 76, 150, function() self:pick_zip() end, "i"))
 	end
@@ -396,10 +544,12 @@ function state:build()
 		local entry = rows[index]
 		local conflicted = entry.active and entry.stored
 		local y = 115 + (index - first) * (row_height + 5)
-		local undo = entry.removing or entry.source
+		local undo = entry.removing or entry.source or entry.pending_release
 		local remove_width = undo and 90 or 40
+		local row_width = conflicted and width or width - remove_width - 8
+		local actions = {}
 		local row = add(button(self, {
-			x = left, y = y, width = conflicted and width or width - remove_width - 8, height = row_height,
+			x = left, y = y, width = row_width, height = row_height,
 			click = function()
 				if conflicted then return end
 				if entry.removing then
@@ -417,35 +567,62 @@ function state:build()
 					value = l.conflict
 				elseif entry.removing then
 					value = l.removing
+				elseif entry.pending_release and (entry.active or entry.stored) then
+					value = l.update_staged:format(entry.pending_release.tag)
 				elseif entry.source and entry.wanted then
 					value = l.imported
 				elseif store.changed(entry) then
 					value = entry.wanted and l.enable or l.disable
 				end
-				local name = entry.release_tag and (entry.name .. " " .. entry.release_tag) or entry.name
-				file_label(name, 12, rh / 2 - 17, rw - 182, 16)
+				local release = entry.release or entry.pending_release
+				local name = release and (entry.name .. " " .. release.tag) or entry.name
+				file_label(name, 12, 6, rw - 214, 16)
 				lg.setColor(0.77, 0.72, 0.84, 1)
-				file_label(entry.path, 12, rh / 2 + 2, rw - 182, 12)
+				file_label(entry.path, 12, 25, rw - 214, 12)
 				if entry.removing then
 					lg.setColor(1, 0.72, 0.65, 1)
 				else
 					lg.setColor(entry.wanted and 0.75 or 0.94, entry.wanted and 1 or 0.74, 0.86, 1)
 				end
-				label(value, rw - 174, rh / 2 - 7, 158, 15, "right")
+				label(value, rw - 220, 7, 206, 15, "right")
+				local error_status = entry.update_error or entry.unknown_release and "update_changed"
+				local check_status = error_status or entry.update_activity or entry.checked and "update_latest"
+				if check_status and not entry.removing and not entry.pending_release then
+					if error_status then lg.setColor(1, 0.74, 0.65, 1) else lg.setColor(0.77, 0.72, 0.84, 1) end
+					label(l[check_status], rw - 220, 25, 206, 12, "right")
+				end
 			end,
 		}))
+		local release = entry.release or entry.pending_release
+		if release then actions.link = repository_button(self, release.repository, left + 12, y + 39, row_width - 220) end
+		if not busy and entry.available and update_eligible(entry) then
+			actions.update = button(self, {
+				x = left + row_width - 205, y = y + row_height - 25, width = 191, height = 21, order = 2,
+				click = function() self:request_updates("update", entry) end,
+				draw = function(w) label(l.update_to:format(entry.available.tag), 0, 4, w, 12, "center") end,
+			})
+		end
 		if not conflicted then
 			local x, button_y = left + width - remove_width, y + (row_height - 30) / 2
 			local click = function() self:toggle_removal(entry) end
 			if undo then
-				removal_buttons[row] = text_button(self, l.undo, x, button_y, remove_width, click)
+				actions.removal = text_button(self, l.undo, x, button_y, remove_width, click)
 			else
-				removal_buttons[row] = button(self, {
+				actions.removal = button(self, {
 					x = x, y = button_y, width = remove_width, click = click, draw = draw_trash,
 				})
 			end
 		end
+		row_actions[row] = actions
 		if self.focus == entry.path then focus = row end
+	end
+	if not busy then
+		for _, entry in pairs(self.entries) do
+			if entry.available and update_eligible(entry) then
+				can_update_all = true
+				break
+			end
+		end
 	end
 
 	local function go_page(delta)
@@ -455,16 +632,23 @@ function state:build()
 	end
 	if self.page > 1 then add(text_button(self, "<", left, h - 68, 42, function() go_page(-1) end, "pageup")) end
 	if self.page < self.pages then add(text_button(self, ">", left + 78, h - 68, 42, function() go_page(1) end, "pagedown")) end
-	if self:count_pending() > 0 then
+	if can_update_all then
+		add(text_button(self, l.update_all, left + 128, h - 68, 190, function() self:request_updates("update") end))
+	end
+	if not self.update_queue and self:count_pending() > 0 then
 		add(text_button(self, l.apply, left + width - 280, h - 68, 280,
 			function() self:request_apply() end))
 	end
 	connect(nav)
-	for row, removal in pairs(removal_buttons) do
-		row.nav_right = removal
-		removal.nav_left, removal.nav_right = row, row
-		removal.nav_up = removal_buttons[row.nav_up] or row.nav_up
-		removal.nav_down = removal_buttons[row.nav_down] or row.nav_down
+	for row, actions in pairs(row_actions) do
+		local link, update, removal = actions.link, actions.update, actions.removal
+		row.nav_left = link or row.nav_left
+		row.nav_right = update or removal or row.nav_right
+		for _, action in pairs(actions) do
+			action.nav_left, action.nav_right = row, row
+			action.nav_up, action.nav_down = row.nav_up, row.nav_down
+		end
+		if update and removal then update.nav_right, removal.nav_left = removal, update end
 	end
 	self.k.systems.ui:focus(focus or self.back)
 
@@ -479,7 +663,9 @@ function state:build()
 		if #rows == 0 then label(l.empty, left, 145, width, 17, "center") end
 		if self.pages > 1 then label(("%d/%d"):format(self.page, self.pages), left + 42, h - 61, 36, 13, "center") end
 		local pending = self:count_pending()
-		if pending > 0 then label(l.pending:format(pending), left + 128, h - 60, width - 414, 13, "left") end
+		if pending > 0 and not can_update_all then
+			label(l.pending:format(pending), left + 128, h - 60, width - 414, 13, "left")
+		end
 		if self.status then
 			lg.setColor(1, 0.76, 0.65, 1)
 			label(l[self.status], left, h - 28, width, 14, "left")
@@ -508,7 +694,7 @@ end
 function state:exit()
 	self:close_github()
 	if love.filedropped == self.drop_handler then love.filedropped = self.previous_drop end
-	self.previous_drop, self.drop_handler, self.entries, self.k = nil, nil, nil, nil
+	self.previous_drop, self.drop_handler, self.entries, self.k, self.update_queue = nil, nil, nil, nil, nil
 end
 
 function state:update(dt)
