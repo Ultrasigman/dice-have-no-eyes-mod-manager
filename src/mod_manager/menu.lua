@@ -9,6 +9,7 @@ local text = {
 		title = "Mods", back = "Back", import = "Choose ZIP…", apply = "Apply and restart",
 		drop = "Drop a mod ZIP here to import it.", empty = "No mods installed.",
 		on = "Enabled", off = "Disabled", enable = "Will enable", disable = "Will disable",
+		remove = "Remove", undo = "Undo", removing = "Will remove", remove_count = "Mods to remove — %d.",
 		conflict = "File conflict", imported = "Ready to import", pending = "Pending changes: %d",
 		restart = "Restart game?", restart_message = "Restart the game to apply the selected changes.",
 		trust = "Only import Lua mods from authors you trust.", restart_yes = "Restart",
@@ -33,6 +34,7 @@ local text = {
 		title = "Моды", back = "Назад", import = "Выбрать ZIP…", apply = "Применить и перезапустить",
 		drop = "Перетащи сюда ZIP с модом.", empty = "Моды пока не установлены.",
 		on = "Включён", off = "Выключен", enable = "Включится", disable = "Выключится",
+		remove = "Удалить", undo = "Отменить", removing = "Будет удалён", remove_count = "Файлы модов к удалению — %d.",
 		conflict = "Конфликт файлов", imported = "Готов к импорту", pending = "Изменения: %d",
 		restart = "Перезапустить игру?", restart_message = "Для применения изменений нужно перезапустить игру.",
 		trust = "Импортируй Lua-моды только от авторов, которым доверяешь.", restart_yes = "Перезапуск",
@@ -126,12 +128,25 @@ local function connect(controls)
 end
 
 function state:count_pending()
-	local count, imported = 0, false
+	local count, imported, removing = 0, false, 0
 	for _, entry in pairs(self.entries) do
 		if store.changed(entry) then count = count + 1 end
 		if entry.source then imported = true end
+		if entry.removing then removing = removing + 1 end
 	end
-	return count, imported
+	return count, imported, removing
+end
+
+function state:toggle_removal(entry)
+	self.focus = entry.path
+	if entry.source then
+		self.entries[entry.path] = nil
+		self.focus = nil
+	else
+		entry.removing = not entry.removing
+	end
+	self.status = nil
+	self.rebuild = true
 end
 
 function state:stage_entry(entry, status)
@@ -258,12 +273,15 @@ end
 
 function state:request_apply()
 	if self.k.busy_are_you_sure then return end
-	local count, imported = self:count_pending()
+	local count, imported, removing = self:count_pending()
 	if count == 0 then return end
 	local l = words()
+	local message = l.restart_message
+	if removing > 0 then message = message .. "\n\n" .. l.remove_count:format(removing) end
+	if imported then message = message .. "\n\n" .. l.trust end
 	require("src.are_you_sure")(self.k)({
 		title = l.restart, no = l.cancel, yes = l.restart_yes,
-		message = l.restart_message .. (imported and ("\n\n" .. l.trust) or ""),
+		message = message,
 		effect = function()
 			local ok, problem = store.apply(self.entries)
 			if ok then
@@ -344,7 +362,7 @@ function state:build()
 	end
 	self.page = math.clamp(self.page, 1, self.pages)
 	local first = (self.page - 1) * page_size + 1
-	local nav, focus = {}, nil
+	local nav, removal_buttons, focus = {}, {}, nil
 	local function add(control)
 		nav[#nav + 1] = control
 		return control
@@ -358,11 +376,17 @@ function state:build()
 	for index = first, math.min(#rows, first + page_size - 1) do
 		local entry = rows[index]
 		local conflicted = entry.active and entry.stored
+		local y = 115 + (index - first) * (row_height + 5)
+		local remove_width = 106
 		local row = add(button(self, {
-			x = left, y = 115 + (index - first) * (row_height + 5), width = width, height = row_height,
+			x = left, y = y, width = conflicted and width or width - remove_width - 8, height = row_height,
 			click = function()
 				if conflicted then return end
-				entry.wanted = not entry.wanted
+				if entry.removing then
+					entry.removing = false
+				else
+					entry.wanted = not entry.wanted
+				end
 				self.focus = entry.path
 				self.status = nil
 				self.rebuild = true
@@ -371,6 +395,8 @@ function state:build()
 				local value = entry.wanted and l.on or l.off
 				if conflicted then
 					value = l.conflict
+				elseif entry.removing then
+					value = l.removing
 				elseif entry.source and entry.wanted then
 					value = l.imported
 				elseif store.changed(entry) then
@@ -379,10 +405,19 @@ function state:build()
 				file_label(entry.name, 12, rh / 2 - 17, rw - 182, 16)
 				lg.setColor(0.77, 0.72, 0.84, 1)
 				file_label(entry.path, 12, rh / 2 + 2, rw - 182, 12)
-				lg.setColor(entry.wanted and 0.75 or 0.94, entry.wanted and 1 or 0.74, 0.86, 1)
+				if entry.removing then
+					lg.setColor(1, 0.72, 0.65, 1)
+				else
+					lg.setColor(entry.wanted and 0.75 or 0.94, entry.wanted and 1 or 0.74, 0.86, 1)
+				end
 				label(value, rw - 174, rh / 2 - 7, 158, 15, "right")
 			end,
 		}))
+		if not conflicted then
+			local action = (entry.removing or entry.source) and l.undo or l.remove
+			removal_buttons[row] = text_button(self, action, left + width - remove_width,
+				y + (row_height - 30) / 2, remove_width, function() self:toggle_removal(entry) end)
+		end
 		if self.focus == entry.path then focus = row end
 	end
 
@@ -398,6 +433,12 @@ function state:build()
 			function() self:request_apply() end))
 	end
 	connect(nav)
+	for row, removal in pairs(removal_buttons) do
+		row.nav_right = removal
+		removal.nav_left, removal.nav_right = row, row
+		removal.nav_up = removal_buttons[row.nav_up] or row.nav_up
+		removal.nav_down = removal_buttons[row.nav_down] or row.nav_down
+	end
 	self.k.systems.ui:focus(focus or self.back)
 
 	self.k:add_from_system("ui", {draw = function()

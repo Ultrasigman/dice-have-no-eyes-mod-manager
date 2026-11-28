@@ -17,4 +17,6 @@ To import from GitHub, choose **Import from GitHub**, paste the public repositor
 
 Choose **Apply and restart** and confirm. Disabled files are kept under `mod-manager/disabled/` at their original relative paths. They can be enabled again from the list.
 
+Select **Remove** next to an enabled or disabled mod to mark its Lua file for deletion. Use **Undo** to keep it, or confirm **Apply and restart** to remove it. After restarting, you can import the same mod again from GitHub or ZIP.
+
 To uninstall, close the game and remove `src/states/title.lua` and the manager's `src/mod_manager/` folder from the save folder. To recover a disabled mod manually, move its Lua file from `mod-manager/disabled/src/` back to the matching path in `src/`.

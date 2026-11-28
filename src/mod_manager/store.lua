@@ -133,7 +133,7 @@ function store.import_repository(bytes, entries)
 end
 
 function store.changed(entry)
-	return entry.source ~= nil or entry.wanted ~= (entry.active ~= nil)
+	return entry.removing or entry.source ~= nil or entry.wanted ~= (entry.active ~= nil)
 end
 
 local function move(from, to)
@@ -144,13 +144,20 @@ local function move(from, to)
 	assert(ok, to .. " — " .. tostring(reason))
 end
 
+local function staging_path()
+	assert(fs.createDirectory("mod-manager/staging"))
+	local path = ("mod-manager/staging/%d-%d.tmp"):format(os.time(), love.math.random(0, 999999999))
+	assert(not fs.getInfo(path), path)
+	return path
+end
+
 function store.apply(entries)
 	local pending = {}
 	for _, entry in pairs(entries) do
 		if store.changed(entry) then pending[#pending + 1] = entry end
 	end
 	table.sort(pending, function(a, b) return a.path < b.path end)
-	local moved, temporary = {}, {}
+	local moved, temporary, deletions = {}, {}, {}
 	local ok, reason = pcall(function()
 		for _, entry in ipairs(pending) do
 			assert(not (entry.active and entry.stored), entry.path)
@@ -160,10 +167,11 @@ function store.apply(entries)
 		for _, entry in ipairs(pending) do
 			local from = entry.active and entry.path or disabled .. entry.path
 			local to = entry.wanted and entry.path or disabled .. entry.path
-			if entry.source then
-				assert(fs.createDirectory("mod-manager/staging"))
-				from = ("mod-manager/staging/%d-%d.tmp"):format(os.time(), love.math.random(0, 999999999))
-				assert(not fs.getInfo(from), from)
+			if entry.removing then
+				to = staging_path()
+				deletions[#deletions + 1] = to
+			elseif entry.source then
+				from = staging_path()
 				temporary[#temporary + 1] = from
 				assert(fs.write(from, entry.source))
 			end
@@ -176,6 +184,10 @@ function store.apply(entries)
 			local operation = moved[index]
 			local restored, err = pcall(move, operation.to, operation.from)
 			if not restored then reason = tostring(reason) .. "\n" .. tostring(err) end
+		end
+	else
+		for _, path in ipairs(deletions) do
+			if not fs.remove(path) then print("Mod Manager could not remove staged file " .. path) end
 		end
 	end
 	for _, path in ipairs(temporary) do fs.remove(path) end
