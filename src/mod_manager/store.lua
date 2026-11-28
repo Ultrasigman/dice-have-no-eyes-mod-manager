@@ -18,6 +18,7 @@ local known = {
 	["src/display.lua"] = {"Ultrasigma's Unnoficial Patch", "-- dice-have-no-eyes-ultrasigma's-unnoficial-patch."},
 	["src/game_state.lua"] = {"Animation Speed", "-- Animation Speed for Dice Have No Eyes."},
 	["src/states/controls.lua"] = {"Roll Selected", "-- Roll Selected for Dice Have No Eyes."},
+	["src/states/load.lua"] = {"custom-dice-mod", "-- custom-dice-mod for Dice Have No Eyes."},
 	["src/states/unlock.lua"] = {"Star Guts Pool", "-- Star Guts Pool for Dice Have No Eyes"},
 }
 
