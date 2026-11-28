@@ -1,5 +1,6 @@
 local store = require("src.mod_manager.store")
 local platform = require("src.mod_manager.platform")
+local github = require("src.mod_manager.github")
 local state = {}
 local page_size = 5
 
@@ -16,6 +17,17 @@ local text = {
 		bad_zip = "Use a ZIP with one valid Lua file at its game path under src/.",
 		taken = "A mod already uses this path.", read_error = "Could not open the ZIP.",
 		write_error = "Could not apply the changes. The list was refreshed.",
+		github = "Import from GitHub…", github_link = "Public GitHub repository URL",
+		github_paste = "Paste", github_check = "Check and import", github_checking = "Checking the repository…",
+		github_wait = "Wait for the previous check to finish.",
+		github_address = "Enter a repository URL such as https://github.com/owner/repository.",
+		github_network = "Could not download the repository from GitHub.",
+		github_public = "The repository is private, empty or unavailable.",
+		github_limit = "GitHub denied the request or reached its rate limit. Try again later.",
+		github_large = "The repository archive exceeds 4 MiB.",
+		github_layout = "The repository must contain one Lua source file under src/.",
+		github_build = "The mod declares a different game build.",
+		github_ready = "GitHub mod verified. Apply and restart to install it.",
 	},
 	ru = {
 		title = "Моды", back = "Назад", import = "Выбрать ZIP…", apply = "Применить и перезапустить",
@@ -29,6 +41,17 @@ local text = {
 		bad_zip = "Нужен ZIP с одним Lua-файлом по его игровому пути внутри src/.",
 		taken = "Другой мод уже занимает этот путь.", read_error = "Не удалось открыть ZIP.",
 		write_error = "Не удалось применить изменения. Список обновлён.",
+		github = "Импорт из GitHub…", github_link = "Ссылка на публичный репозиторий GitHub",
+		github_paste = "Вставить", github_check = "Проверить и импортировать", github_checking = "Проверяем репозиторий…",
+		github_wait = "Дождись окончания предыдущей проверки.",
+		github_address = "Введи ссылку вида https://github.com/владелец/репозиторий.",
+		github_network = "Не удалось скачать репозиторий с GitHub.",
+		github_public = "Репозиторий закрыт, пуст или недоступен.",
+		github_limit = "GitHub отклонил запрос или исчерпан лимит. Попробуй позже.",
+		github_large = "Архив репозитория больше 4 МиБ.",
+		github_layout = "В репозитории нужен один исходный Lua-файл внутри src/.",
+		github_build = "Мод рассчитан на другую сборку игры.",
+		github_ready = "Мод с GitHub проверен. Примени изменения и перезапусти игру, чтобы установить его.",
 	},
 }
 
@@ -94,6 +117,14 @@ local function text_button(state, value, x, y, width, click, key, pad)
 	})
 end
 
+local function connect(controls)
+	for index, item in ipairs(controls) do
+		item.nav_up = controls[index - 1] or controls[#controls]
+		item.nav_down = controls[index + 1] or controls[1]
+		item.nav_left, item.nav_right = item.nav_up, item.nav_down
+	end
+end
+
 function state:count_pending()
 	local count, imported = 0, false
 	for _, entry in pairs(self.entries) do
@@ -103,6 +134,13 @@ function state:count_pending()
 	return count, imported
 end
 
+function state:stage_entry(entry, status)
+	self.entries[entry.path] = entry
+	self.status = status
+	self.focus = entry.path
+	self.rebuild = true
+end
+
 function state:import_zip(bytes)
 	if self.k.busy_are_you_sure then return end
 	local entry, reason = store.import_zip(bytes, self.entries)
@@ -110,10 +148,89 @@ function state:import_zip(bytes)
 		self.status = reason == "conflict" and "taken" or "bad_zip"
 		return
 	end
-	self.entries[entry.path] = entry
-	self.status = nil
-	self.focus = entry.path
+	self:stage_entry(entry)
+end
+
+function state:open_github()
+	local form = {link = "", previous_textinput = love.textinput, text_enabled = love.keyboard.hasTextInput()}
+	form.callback = function(value)
+		if not form.checking and value and not value:find("[^ -~]") and #form.link + #value <= github.url_limit then
+			if not love.keyboard.isDown("lctrl", "rctrl", "lgui", "rgui") then
+				form.link = form.link .. value
+				form.status = nil
+			end
+		end
+	end
+	self.github_form = form
+	love.textinput = form.callback
+	love.keyboard.setTextInput(true)
 	self.rebuild = true
+end
+
+function state:close_github()
+	local form = self.github_form
+	if not form then return end
+	if love.textinput == form.callback then love.textinput = form.previous_textinput end
+	love.keyboard.setTextInput(form.text_enabled)
+	self.github_form = nil
+	self.rebuild = true
+end
+
+function state:paste_github()
+	local form = self.github_form
+	if form.checking then return end
+	local link = (love.system.getClipboardText() or ""):match("^%s*(.-)%s*$")
+	if #link > github.url_limit or link:find("[^ -~]") then
+		form.status = "github_address"
+		return
+	end
+	form.link, form.status = link, nil
+end
+
+local github_worker = [[
+local repository, limit, result = ...
+local bytes, reason = require("src.mod_manager.github").download(repository, limit)
+result:push({bytes = bytes, reason = reason})
+]]
+
+function state:check_github()
+	local form = self.github_form
+	if form.checking then return end
+	if self.github_job then
+		form.status = "github_wait"
+		return
+	end
+	local repository = github.repository(form.link)
+	if not repository then
+		form.status = "github_address"
+		return
+	end
+	local result = love.thread.newChannel()
+	local thread = love.thread.newThread(love.filesystem.newFileData(github_worker, "mod-manager-github-worker.lua"))
+	thread:start(repository, store.zip_limit, result)
+	self.github_job = {thread = thread, result = result, form = form}
+	form.checking, form.status = true, "github_checking"
+end
+
+function state:poll_github()
+	local job = self.github_job
+	if not job then return end
+	local result = job.result:pop()
+	if not result and job.thread:isRunning() then return end
+	self.github_job = nil
+	if self.github_form ~= job.form then return end
+	job.form.checking = nil
+	if not result or not result.bytes then
+		job.form.status = result and result.reason or "github_network"
+		return
+	end
+	local entry, reason = store.import_repository(result.bytes, self.entries)
+	if entry then
+		self:close_github()
+		self:stage_entry(entry, "github_ready")
+	else
+		job.form.status = reason == "conflict" and "taken" or reason
+	end
 end
 
 function state:pick_zip()
@@ -161,6 +278,43 @@ function state:request_apply()
 	})
 end
 
+function state:build_github(w, h)
+	local l, form = words(), self.github_form
+	local width = math.min(w - 64, 640)
+	local left, top = (w - width) / 2, h * 0.30
+	self.back = text_button(self, l.cancel, left, top + 142, 120,
+		function() self:close_github() end, "escape", "b")
+	local paste = text_button(self, l.github_paste, left + width - 105, top + 34, 105,
+		function() self:paste_github() end)
+	local confirm = text_button(self, l.github_check, left + width - 252, top + 142, 252,
+		function() self:check_github() end, "return")
+	connect({self.back, paste, confirm})
+	self.k.systems.ui:focus(paste)
+	self.k:add_from_system("ui", {draw = function()
+		lg.setColor(0.075, 0.045, 0.11, 1)
+		lg.rectangle("fill", 0, 0, w, h)
+		lg.setColor(1, 1, 1, 1)
+		display:set_font("title", 32)
+		display:print_shadowed(l.github, 0, top - 64, w, "center")
+		label(l.github_link, left, top, width, 16)
+		lg.setColor(0.15, 0.09, 0.22, 1)
+		lg.rectangle("fill", left, top + 34, width - 116, 30, 3)
+		lg.setColor(0.54, 0.36, 0.67, 1)
+		lg.rectangle("line", left, top + 34, width - 116, 30, 3)
+		if form.link == "" then
+			lg.setColor(0.75, 0.66, 0.84, 1)
+			label("https://github.com/owner/repository", left + 9, top + 41, width - 138, 15)
+		else
+			lg.setColor(1, 1, 1, 1)
+			file_label(form.link, left + 9, top + 41, width - 138, 15)
+		end
+		if form.status then
+			lg.setColor(1, 0.76, 0.65, 1)
+			label(l[form.status], left, top + 83, width, 15)
+		end
+	end})
+end
+
 function state:build()
 	local l = words()
 	local w, h = display:dimensions_scaled()
@@ -172,6 +326,11 @@ function state:build()
 	self.k.camera = self.camera
 	self.k.state = self
 	self.k:add(require("src.gamepad_cursor")())
+	self.rebuild = false
+	if self.github_form then
+		self:build_github(w, h)
+		return
+	end
 
 	local width = math.min(w - 64, 680)
 	local left = (w - width) / 2
@@ -193,7 +352,8 @@ function state:build()
 
 	self.back = add(text_button(self, l.back, left, 32, 100, function() self:request_back() end, "escape", "b"))
 	if platform.choose_zip then
-		add(text_button(self, l.import, left + width - 150, 32, 150, function() self:pick_zip() end, "i"))
+		add(text_button(self, l.github, left + width - 345, 76, 185, function() self:open_github() end))
+		add(text_button(self, l.import, left + width - 150, 76, 150, function() self:pick_zip() end, "i"))
 	end
 	for index = first, math.min(#rows, first + page_size - 1) do
 		local entry = rows[index]
@@ -237,11 +397,7 @@ function state:build()
 		add(text_button(self, l.apply, left + width - 280, h - 68, 280,
 			function() self:request_apply() end))
 	end
-	for index, item in ipairs(nav) do
-		item.nav_up = nav[index - 1] or nav[#nav]
-		item.nav_down = nav[index + 1] or nav[1]
-		item.nav_left, item.nav_right = item.nav_up, item.nav_down
-	end
+	connect(nav)
 	self.k.systems.ui:focus(focus or self.back)
 
 	self.k:add_from_system("ui", {draw = function()
@@ -261,7 +417,6 @@ function state:build()
 			label(l[self.status], left, h - 28, width, 14, "left")
 		end
 	end})
-	self.rebuild = false
 end
 
 function state:enter()
@@ -271,7 +426,7 @@ function state:enter()
 	self:build()
 	self.previous_drop = love.filedropped
 	self.drop_handler = function(file)
-		if self.k.busy_are_you_sure then return end
+		if self.k.busy_are_you_sure or self.github_form then return end
 		local ok, bytes = pcall(function()
 			assert(file:open("r"))
 			return file:read(store.zip_limit + 1)
@@ -283,11 +438,22 @@ function state:enter()
 end
 
 function state:exit()
+	self:close_github()
 	if love.filedropped == self.drop_handler then love.filedropped = self.previous_drop end
 	self.previous_drop, self.drop_handler, self.entries, self.k = nil, nil, nil, nil
 end
 
 function state:update(dt)
+	self:poll_github()
+	local form = self.github_form
+	if form and not form.checking then
+		if input.keyboard:just_pressed("backspace") then
+			form.link = form.link:sub(1, -2)
+			form.status = nil
+		elseif input.keyboard:just_pressed("v") and love.keyboard.isDown("lctrl", "rctrl", "lgui", "rgui") then
+			self:paste_github()
+		end
+	end
 	local w, h = display:dimensions_scaled()
 	if not self.k.busy_are_you_sure and (self.rebuild or w ~= self.width or h ~= self.height) then self:build() end
 	self.back.suppress_button = self.k.busy_are_you_sure

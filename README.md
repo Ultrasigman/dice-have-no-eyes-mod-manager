@@ -13,6 +13,8 @@ Close the game and copy the contents of this repository's `src/` folder into `sr
 
 Open **Mods** to see existing Lua overrides, including Animation Speed, Roll Selected, and Star Guts Pool. Select a row to change its state. Import a mod with **Choose ZIP** or by dropping a ZIP onto the menu. A supported ZIP contains one Lua source file at its game-relative path under `src/`. If another local file already occupies the path, the manager preserves it and reports the conflict.
 
+To import from GitHub, choose **Import from GitHub**, paste the public repository URL, and select **Check and import**. The manager downloads the default branch anonymously. The repository must contain one Lua source file at its game-relative path under `src/`. README files and screenshots outside `src/` are fine. The archive limit is 4 MiB, and the Lua file limit is 2 MiB. If the mod declares a literal `local supported_build` that differs from the current game build, the manager reports the mismatch. Import checks the file's format and syntax. Install code from authors you trust.
+
 Choose **Apply and restart** and confirm. Disabled files are kept under `mod-manager/disabled/` at their original relative paths. They can be enabled again from the list.
 
 To uninstall, close the game and remove `src/states/title.lua` and the manager's `src/mod_manager/` folder from the save folder. To recover a disabled mod manually, move its Lua file from `mod-manager/disabled/src/` back to the matching path in `src/`.
