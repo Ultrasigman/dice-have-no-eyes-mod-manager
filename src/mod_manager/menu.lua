@@ -19,16 +19,19 @@ local text = {
 		taken = "A mod already uses this path.", read_error = "Could not open the ZIP.",
 		write_error = "Could not apply the changes. The list was refreshed.",
 		github = "Import from GitHub…", github_link = "Public GitHub repository URL",
-		github_paste = "Paste", github_check = "Check and import", github_checking = "Checking the repository…",
+		github_paste = "Paste", github_check = "Check and import", github_checking = "Checking the latest release…",
 		github_wait = "Wait for the previous check to finish.",
 		github_address = "Enter a repository URL such as https://github.com/owner/repository.",
-		github_network = "Could not download the repository from GitHub.",
-		github_public = "The repository is private, empty or unavailable.",
+		github_network = "Could not download the release from GitHub.",
+		github_public = "The repository or release is private or unavailable.",
+		github_no_release = "This repository has no published release.",
+		github_release_zip = "The latest release must have one attached installation ZIP.",
 		github_limit = "GitHub denied the request or reached its rate limit. Try again later.",
-		github_large = "The repository archive exceeds 4 MiB.",
-		github_layout = "The repository must contain one Lua source file under src/.",
+		github_large = "The release ZIP exceeds 4 MiB.",
+		github_layout = "The release ZIP must contain one Lua source file at its game path under src/.",
+		github_integrity = "The downloaded ZIP does not match the published release file.",
 		github_build = "The mod declares a different game build.",
-		github_ready = "GitHub mod verified. Apply and restart to install it.",
+		github_ready = "Release verified. Apply and restart to install it.",
 	},
 	ru = {
 		title = "Моды", back = "Назад", import = "Выбрать ZIP…", apply = "Применить и перезапустить",
@@ -44,16 +47,19 @@ local text = {
 		taken = "Другой мод уже занимает этот путь.", read_error = "Не удалось открыть ZIP.",
 		write_error = "Не удалось применить изменения. Список обновлён.",
 		github = "Импорт из GitHub…", github_link = "Ссылка на публичный репозиторий GitHub",
-		github_paste = "Вставить", github_check = "Проверить и импортировать", github_checking = "Проверяем репозиторий…",
+		github_paste = "Вставить", github_check = "Проверить и импортировать", github_checking = "Проверяем последний релиз…",
 		github_wait = "Дождись окончания предыдущей проверки.",
 		github_address = "Введи ссылку вида https://github.com/владелец/репозиторий.",
-		github_network = "Не удалось скачать репозиторий с GitHub.",
-		github_public = "Репозиторий закрыт, пуст или недоступен.",
+		github_network = "Не удалось скачать релиз с GitHub.",
+		github_public = "Репозиторий или релиз закрыт или недоступен.",
+		github_no_release = "В этом репозитории пока нет опубликованного релиза.",
+		github_release_zip = "К последнему релизу должен быть прикреплён один установочный ZIP.",
 		github_limit = "GitHub отклонил запрос или исчерпан лимит. Попробуй позже.",
-		github_large = "Архив репозитория больше 4 МиБ.",
-		github_layout = "В репозитории нужен один исходный Lua-файл внутри src/.",
+		github_large = "ZIP релиза больше 4 МиБ.",
+		github_layout = "В ZIP релиза нужен один исходный Lua-файл по игровому пути внутри src/.",
+		github_integrity = "Скачанный ZIP не совпадает с опубликованным файлом релиза.",
 		github_build = "Мод рассчитан на другую сборку игры.",
-		github_ready = "Мод с GitHub проверен. Примени изменения и перезапусти игру, чтобы установить его.",
+		github_ready = "Релиз проверен. Примени изменения и перезапусти игру, чтобы установить его.",
 	},
 }
 
@@ -216,8 +222,8 @@ end
 
 local github_worker = [[
 local repository, limit, result = ...
-local bytes, reason = require("src.mod_manager.github").download(repository, limit)
-result:push({bytes = bytes, reason = reason})
+local release, reason = require("src.mod_manager.github").download(repository, limit)
+result:push(release or {reason = reason})
 ]]
 
 function state:check_github()
@@ -251,8 +257,9 @@ function state:poll_github()
 		job.form.status = result and result.reason or "github_network"
 		return
 	end
-	local entry, reason = store.import_repository(result.bytes, self.entries)
+	local entry, reason = store.import_release(result.bytes, self.entries)
 	if entry then
+		entry.release_tag = result.tag
 		self:close_github()
 		self:stage_entry(entry, "github_ready")
 	else
@@ -415,7 +422,8 @@ function state:build()
 				elseif store.changed(entry) then
 					value = entry.wanted and l.enable or l.disable
 				end
-				file_label(entry.name, 12, rh / 2 - 17, rw - 182, 16)
+				local name = entry.release_tag and (entry.name .. " " .. entry.release_tag) or entry.name
+				file_label(name, 12, rh / 2 - 17, rw - 182, 16)
 				lg.setColor(0.77, 0.72, 0.84, 1)
 				file_label(entry.path, 12, rh / 2 + 2, rw - 182, 12)
 				if entry.removing then

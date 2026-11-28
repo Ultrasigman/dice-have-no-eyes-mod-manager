@@ -84,26 +84,16 @@ function store.scan()
 	return entries
 end
 
-local function import_archive(bytes, entries, repository)
+local function import_archive(bytes, entries, check_build)
 	if type(bytes) ~= "string" or #bytes < 22 or #bytes > store.zip_limit or fs.getInfo(zip_mount) then
 		return nil, "bad_zip"
 	end
 	local data = fs.newFileData(bytes, "dice-mod-manager-import.zip")
 	if not fs.mount(data, zip_mount, true) then return nil, "bad_zip" end
 	local ok, entry, problem = pcall(function()
-		local root, search = zip_mount, zip_mount
-		if repository then
-			if bytes:sub(1, 4) ~= "PK\3\4" then return nil, "github_layout" end
-			local roots = fs.getDirectoryItems(zip_mount)
-			if #roots ~= 1 or not fs.getInfo(zip_mount .. "/" .. roots[1], "directory") then
-				return nil, "github_layout"
-			end
-			root = zip_mount .. "/" .. roots[1]
-			search = root .. "/src"
-		end
 		local path, source
-		walk(search, function(file, info)
-			local relative = file:sub(#root + 2)
+		walk(zip_mount, function(file, info)
+			local relative = file:sub(#zip_mount + 2)
 			assert(not path and info.type == "file" and valid_path(relative), "invalid ZIP layout")
 			assert(info.size > 0 and info.size <= lua_limit, "invalid Lua file size")
 			path = relative
@@ -112,7 +102,7 @@ local function import_archive(bytes, entries, repository)
 		end)
 		if not source or source:byte(1) == 27 or not loadstring(source, "@" .. path) then return nil, "bad_zip" end
 		if entries[path] or stamp(path) or stamp(disabled .. path) then return nil, "conflict" end
-		if repository then
+		if check_build then
 			local _, build = ("\n" .. source):match("\n[ \t]*local[ \t]+supported_build[ \t]*=[ \t]*(['\"])([%w%.%-]+)%1")
 			if build and build ~= BUILD_ID then return nil, "github_build" end
 		end
@@ -127,7 +117,8 @@ function store.import_zip(bytes, entries)
 	return import_archive(bytes, entries, false)
 end
 
-function store.import_repository(bytes, entries)
+function store.import_release(bytes, entries)
+	if type(bytes) ~= "string" or bytes:sub(1, 4) ~= "PK\3\4" then return nil, "github_layout" end
 	local entry, reason = import_archive(bytes, entries, true)
 	return entry, reason == "bad_zip" and "github_layout" or reason
 end
