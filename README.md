@@ -4,7 +4,7 @@ Manage local Lua mods from **Mods** in the Dice Have No Eyes main menu. Compatib
 
 ## Install
 
-Close the game and copy the contents of this repository's `src/` folder into `src/` in your game save folder. Keep the directory structure. The release ZIP can be extracted directly into the save folder.
+Close the game. Download `Mod-Manager-v*.zip` from **Releases** and extract it directly into your game save folder. If installing from a checkout, copy the contents of `src/` into `src/` in the save folder.
 
 - **Windows** — `%APPDATA%\dice_have_no_eyes\`
 - **Steam Deck / Proton** — `steamapps/compatdata/4535880/pfx/drive_c/users/steamuser/AppData/Roaming/dice_have_no_eyes/` in your Steam library
