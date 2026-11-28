@@ -1,6 +1,7 @@
 local store = require("src.mod_manager.store")
 local platform = require("src.mod_manager.platform")
 local github = require("src.mod_manager.github")
+local utf8 = require("utf8")
 local state = {}
 local page_size = 5
 
@@ -99,11 +100,16 @@ local function file_label(value, x, y, width, size)
 	local font = lg.getFont()
 	local limit = width * display.print_scale
 	if font:getWidth(value) > limit then
-		local suffix = "…"
-		repeat
-			value = value:sub(2)
-		until value == "" or font:getWidth(suffix .. value) <= limit
-		value = suffix .. value
+		local first, last = 2, utf8.len(value) + 1
+		while first < last do
+			local middle = math.floor((first + last) / 2)
+			if font:getWidth("…" .. value:sub(utf8.offset(value, middle))) <= limit then
+				last = middle
+			else
+				first = middle + 1
+			end
+		end
+		value = "…" .. value:sub(utf8.offset(value, first))
 	end
 	display:print_shadowed(value, x, y, width)
 end

@@ -13,6 +13,14 @@ Close the game. Download `Mod-Manager-v*.zip` from **Releases** and extract it d
 
 Open **Mods** to see existing Lua overrides, including Animation Speed, Roll Selected, and Star Guts Pool. Select a row to change its state. Import a mod with **Choose ZIP** or by dropping a ZIP onto the menu. A supported ZIP contains one Lua source file at its game-relative path under `src/`. If another local file already occupies the path, the manager preserves it and reports the conflict.
 
+Set the display name in a UTF-8 comment at the top of the mod's Lua file.
+
+```lua
+-- Mod Name: My Mod
+```
+
+The manager also recognizes the older heading `-- My Mod for Dice Have No Eyes.` and uses the file name when it finds no heading.
+
 To import from GitHub, choose **Import from GitHub**, paste the public repository URL, and select **Check and import**. The manager downloads the one installation ZIP attached to the latest published release. The ZIP must contain one Lua source file at its game-relative path under `src/`. Its limit is 4 MiB, and the Lua file limit is 2 MiB. The manager checks the ZIP size and GitHub's SHA-256 digest when available, the Lua syntax, and any literal `local supported_build` declaration. Install code from authors you trust.
 
 GitHub imports show the installed release tag and a link to their repository. Select **Check for updates** to compare the latest published releases, then **Update to …** or **Update all** to download selected updates. The list shows timeouts and other failures beside the affected mod. Confirm **Apply and restart** to finish. A disabled mod stays disabled when updated.

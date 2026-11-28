@@ -1,8 +1,10 @@
 local fs = love.filesystem
+local utf8 = require("utf8")
 local platform = require("src.mod_manager.platform")
 local github = require("src.mod_manager.github")
 local store = {zip_limit = 4 * 1024 * 1024}
 local lua_limit = 2 * 1024 * 1024
+local header_limit = 2048
 local disabled = "mod-manager/disabled/"
 local zip_mount = "mod-manager/import-view"
 
@@ -13,14 +15,6 @@ end
 local function digest(source)
 	return love.data.encode("string", "hex", love.data.hash("sha256", source))
 end
-
-local known = {
-	["src/display.lua"] = {"Ultrasigma's Unnoficial Patch", "-- dice-have-no-eyes-ultrasigma's-unnoficial-patch."},
-	["src/game_state.lua"] = {"Animation Speed", "-- Animation Speed for Dice Have No Eyes."},
-	["src/states/controls.lua"] = {"Roll Selected", "-- Roll Selected for Dice Have No Eyes."},
-	["src/states/load.lua"] = {"custom-dice-mod", "-- custom-dice-mod for Dice Have No Eyes."},
-	["src/states/unlock.lua"] = {"Star Guts Pool", "-- Star Guts Pool for Dice Have No Eyes"},
-}
 
 local reserved = {con = true, prn = true, aux = true, nul = true}
 
@@ -84,10 +78,39 @@ local function walk(root, visit)
 	end
 end
 
-local function name_of(path, prefix)
-	local expected = known[path]
-	if expected and prefix and prefix:sub(1, #expected[2]) == expected[2] then return expected[1] end
-	return path:match("[^/]+$")
+local function valid_name(name)
+	return name and name ~= "" and not name:find("%c") and utf8.len(name)
+end
+
+local function legacy_name(comment)
+	local name = comment:match("^(.-) for Dice Have No Eyes%.?$")
+		or comment:match("^(.-) for Dice Have No Eyes [0-9][0-9.]*$")
+	if valid_name(name) then return name end
+
+	local slug = comment:match("^dice%-have%-no%-eyes%-([a-z0-9][a-z0-9'%-]*)%.?$")
+	if slug then
+		return (slug:gsub("%-", " "):gsub("^%l", string.upper):gsub(" %l", string.upper))
+	end
+end
+
+local function name_of(path, source)
+	local header = (source or ""):sub(1, header_limit + 1)
+	if #header > header_limit then header = header:match("^(.*)\n") or "" end
+	header = header:gsub("^\239\187\191", "")
+	local legacy
+	for line in (header .. "\n"):gmatch("([^\n]*)\n") do
+		line = line:gsub("[ \t\r]+$", "")
+		local comment = line:match("^[ \t]*%-%-[ \t]*(.*)$")
+		if comment then
+			if comment:match("^%[=*%[") then break end
+			local name = comment:match("^Mod Name:[ \t]*(.*)$")
+			if valid_name(name) then return name end
+			legacy = legacy or legacy_name(comment)
+		elseif line ~= "" then
+			break
+		end
+	end
+	return legacy or path:match("[^/]+$")
 end
 
 local function scan_entry(entries, path, active)
@@ -95,7 +118,7 @@ local function scan_entry(entries, path, active)
 	local location = (active and "" or disabled) .. path
 	if not is_local(location) then return end
 	local entry = entries[path] or {path = path}
-	entry.name = name_of(path, fs.read(location, 96))
+	entry.name = name_of(path, fs.read(location, header_limit + 1))
 	entry[active and "active" or "stored"] = stamp(location)
 	entry.wanted = entry.active ~= nil
 	entries[path] = entry
