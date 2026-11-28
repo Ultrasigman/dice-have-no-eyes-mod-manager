@@ -9,7 +9,7 @@ local text = {
 		title = "Mods", back = "Back", import = "Choose ZIP…", apply = "Apply and restart",
 		drop = "Drop a mod ZIP here to import it.", empty = "No mods installed.",
 		on = "Enabled", off = "Disabled", enable = "Will enable", disable = "Will disable",
-		remove = "Remove", undo = "Undo", removing = "Will remove", remove_count = "Mods to remove — %d.",
+		undo = "Undo", removing = "Will remove", remove_count = "Mods to remove — %d.",
 		conflict = "File conflict", imported = "Ready to import", pending = "Pending changes: %d",
 		restart = "Restart game?", restart_message = "Restart the game to apply the selected changes.",
 		trust = "Only import Lua mods from authors you trust.", restart_yes = "Restart",
@@ -34,7 +34,7 @@ local text = {
 		title = "Моды", back = "Назад", import = "Выбрать ZIP…", apply = "Применить и перезапустить",
 		drop = "Перетащи сюда ZIP с модом.", empty = "Моды пока не установлены.",
 		on = "Включён", off = "Выключен", enable = "Включится", disable = "Выключится",
-		remove = "Удалить", undo = "Отменить", removing = "Будет удалён", remove_count = "Файлы модов к удалению — %d.",
+		undo = "Отменить", removing = "Будет удалён", remove_count = "Файлы модов к удалению — %d.",
 		conflict = "Конфликт файлов", imported = "Готов к импорту", pending = "Изменения: %d",
 		restart = "Перезапустить игру?", restart_message = "Для применения изменений нужно перезапустить игру.",
 		trust = "Импортируй Lua-моды только от авторов, которым доверяешь.", restart_yes = "Перезапуск",
@@ -117,6 +117,18 @@ local function text_button(state, value, x, y, width, click, key, pad)
 		x = x, y = y, width = width, click = click, key = key, pad = pad,
 		draw = function(w, h) label(value, 0, (h - 15) / 2, w, 15, "center") end,
 	})
+end
+
+local function draw_trash(w, h)
+	local x, y = w / 2, h / 2
+	lg.push("all")
+	lg.setColor(1, 0.78, 0.82, 1)
+	lg.setLineWidth(1.5)
+	lg.line(x - 8, y - 5, x + 8, y - 5)
+	lg.line(x - 3, y - 5, x - 3, y - 8, x + 3, y - 8, x + 3, y - 5)
+	lg.line(x - 6, y - 3, x - 5, y + 8, x + 5, y + 8, x + 6, y - 3)
+	lg.line(x, y - 2, x, y + 5)
+	lg.pop()
 end
 
 local function connect(controls)
@@ -377,7 +389,8 @@ function state:build()
 		local entry = rows[index]
 		local conflicted = entry.active and entry.stored
 		local y = 115 + (index - first) * (row_height + 5)
-		local remove_width = 106
+		local undo = entry.removing or entry.source
+		local remove_width = undo and 90 or 40
 		local row = add(button(self, {
 			x = left, y = y, width = conflicted and width or width - remove_width - 8, height = row_height,
 			click = function()
@@ -414,9 +427,15 @@ function state:build()
 			end,
 		}))
 		if not conflicted then
-			local action = (entry.removing or entry.source) and l.undo or l.remove
-			removal_buttons[row] = text_button(self, action, left + width - remove_width,
-				y + (row_height - 30) / 2, remove_width, function() self:toggle_removal(entry) end)
+			local x, button_y = left + width - remove_width, y + (row_height - 30) / 2
+			local click = function() self:toggle_removal(entry) end
+			if undo then
+				removal_buttons[row] = text_button(self, l.undo, x, button_y, remove_width, click)
+			else
+				removal_buttons[row] = button(self, {
+					x = x, y = button_y, width = remove_width, click = click, draw = draw_trash,
+				})
+			end
 		end
 		if self.focus == entry.path then focus = row end
 	end
