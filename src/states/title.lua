@@ -1,4 +1,4 @@
--- Mod Manager for Dice Have No Eyes.
+-- Mod Name: Mod Manager
 local supported_build = "2026.11.27-76d72f4"
 local entry_path = "src/states/title.lua"
 
