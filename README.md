@@ -1,6 +1,6 @@
 # Mod Manager
 
-Manage local Lua mods from **Mods** in the Dice Have No Eyes main menu. Compatible with build `2026.11.27-76d72f4`.
+Manage local Lua mods from **Mods** in the Dice Have No Eyes main menu. Compatible with builds `2026.11.27-76d72f4` and `2026.11.30-aa562bc`.
 
 ## Install
 
