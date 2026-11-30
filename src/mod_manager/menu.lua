@@ -9,7 +9,7 @@ local text = {
 		title = "Mods", back = "Back", import = "Choose ZIP…", apply = "Apply and restart",
 		drop = "Drop a mod ZIP here to import it.", empty = "No mods installed.",
 		on = "Enabled", off = "Disabled", enable = "Will enable", disable = "Will disable",
-		build_mismatch = "Different game build. Errors possible.",
+		build_mismatch = "Different game build. Errors may occur.",
 		undo = "Undo", removing = "Will remove", remove_count = "Mods to remove — %d.",
 		conflict = "File conflict", imported = "Ready to import", pending = "Pending changes: %d",
 		restart = "Restart game?", restart_message = "Restart the game to apply the selected changes.",
