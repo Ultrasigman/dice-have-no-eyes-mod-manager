@@ -1,4 +1,7 @@
-local github = {url_limit = 256}
+local github = {
+	url_limit = 256,
+	manager_repository = "Ultrasigman/dice-have-no-eyes-mod-manager",
+}
 
 function github.repository(url)
 	if type(url) ~= "string" or #url > github.url_limit then return end
@@ -42,6 +45,7 @@ local function release_zip(repository, release)
 		end
 	end
 	if not selected or not selected.name:match("^[A-Za-z0-9_.%-]+$") then return end
+	if repository == github.manager_repository and selected.name ~= "Mod-Manager-" .. tag .. ".zip" then return end
 	local url = selected.browser_download_url
 	if type(url) ~= "string" then return end
 	local repo, path = url:match("^https://github%.com/([^/]+/[^/]+)(/releases/download/.+)$")

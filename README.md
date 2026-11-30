@@ -33,4 +33,12 @@ Choose **Apply and restart** and confirm. Disabled files are kept under `mod-man
 
 Select the trash icon next to an enabled or disabled mod to mark its Lua file for deletion. Use **Undo** to keep it, or confirm **Apply and restart** to remove it. After restarting, you can import the same mod again from GitHub or ZIP.
 
+### Update Mod Manager
+
+Install a release with self-update support once using the ZIP instructions above. **Check for updates** then also checks Mod Manager's official repository. Its row shows the installed release tag and offers **Update to …** when a newer release is available. **Update all** includes it. Confirm **Apply and restart** to install the downloaded package. If writing the package fails, the manager restores the files moved during the update.
+
+The release workflow embeds the GitHub tag in `src/states/title.lua`. A checkout or local ZIP shows **Local build** and uses the baseline tag in that file to check for newer releases.
+
+### Uninstall
+
 To uninstall, close the game and remove `src/states/title.lua` and the manager's `src/mod_manager/` folder from the save folder. To recover a disabled mod manually, move its Lua file from `mod-manager/disabled/src/` back to the matching path in `src/`.

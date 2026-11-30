@@ -7,6 +7,15 @@ local lua_limit = 2 * 1024 * 1024
 local header_limit = 2048
 local disabled = "mod-manager/disabled/"
 local zip_mount = "mod-manager/import-view"
+local manager_title = "src/states/title.lua"
+local manager_core = {
+	manager_title,
+	"src/mod_manager/github.lua",
+	"src/mod_manager/json.lua",
+	"src/mod_manager/menu.lua",
+	"src/mod_manager/platform.lua",
+	"src/mod_manager/store.lua",
+}
 
 local function release_path(path)
 	return "mod-manager/releases/" .. path .. ".txt"
@@ -18,9 +27,9 @@ end
 
 local reserved = {con = true, prn = true, aux = true, nul = true}
 
-local function valid_path(path)
+local function valid_path(path, manager)
 	if #path > 180 or not path:match("^src/[%l%d_/-]+%.lua$") or path:find("//", 1, true)
-		or path:find("/%.lua$") or path == "src/states/title.lua" or path:match("^src/mod_manager/")
+		or path:find("/%.lua$") or (not manager and (path == manager_title or path:match("^src/mod_manager/")))
 	then
 		return false
 	end
@@ -142,6 +151,27 @@ local function scan_entry(entries, path, active)
 	entries[path] = entry
 end
 
+local function manager_version(source)
+	local tag, suffix = source:match("^%-%- Mod Name: Mod Manager\r?\n%-%- Mod Version: (v%d+%.%d+%.%d+)([^\r\n]*)\r?\n")
+	if tag and github.valid_tag(tag) and (suffix == "" or suffix == "-local") then
+		return tag, suffix == "-local"
+	end
+end
+
+local function scan_manager()
+	local active = stamp(manager_title)
+	if not active then return end
+	local source = fs.read(manager_title, lua_limit + 1)
+	if not source or #source > lua_limit then return end
+	local tag, local_build = manager_version(source)
+	if not tag then return end
+	return {
+		path = manager_title, name = "Mod Manager", manager = true, local_build = local_build,
+		active = active, wanted = true, manager_digest = digest(source),
+		release = {repository = github.manager_repository, tag = tag},
+	}
+end
+
 function store.scan()
 	local entries = {}
 	walk("src", function(path, info)
@@ -161,31 +191,40 @@ function store.scan()
 			end
 		end
 	end
+	entries[manager_title] = scan_manager()
 	return entries
 end
 
-local function import_archive(bytes)
+local function read_archive(bytes, read)
 	if type(bytes) ~= "string" or #bytes < 22 or #bytes > store.zip_limit or fs.getInfo(zip_mount) then
 		return nil, "bad_zip"
 	end
 	local data = fs.newFileData(bytes, "dice-mod-manager-import.zip")
 	if not fs.mount(data, zip_mount, true) then return nil, "bad_zip" end
-	local ok, entry, problem = pcall(function()
+	local ok, entry = pcall(read)
+	local unmounted = fs.unmount(data)
+	if not ok or not unmounted or not entry then return nil, "bad_zip" end
+	return entry
+end
+
+local function archive_source(file, info, path)
+	assert(info.type == "file" and info.size > 0 and info.size <= lua_limit, "invalid Lua file size")
+	local source = assert(fs.read(file, lua_limit + 1))
+	assert(#source == info.size and source:byte(1) ~= 27 and loadstring(source, "@" .. path), "invalid Lua source")
+	return source
+end
+
+local function import_archive(bytes)
+	return read_archive(bytes, function()
 		local path, source
 		walk(zip_mount, function(file, info)
 			local relative = file:sub(#zip_mount + 2)
-			assert(not path and info.type == "file" and valid_path(relative), "invalid ZIP layout")
-			assert(info.size > 0 and info.size <= lua_limit, "invalid Lua file size")
+			assert(not path and valid_path(relative), "invalid ZIP layout")
 			path = relative
-			source = assert(fs.read(file, lua_limit + 1))
-			assert(#source == info.size, "incomplete ZIP entry")
+			source = archive_source(file, info, path)
 		end)
-		if not source or source:byte(1) == 27 or not loadstring(source, "@" .. path) then return nil, "bad_zip" end
-		return {path = path, name = name_of(path, source), source = source, wanted = true}
+		if source then return {path = path, name = name_of(path, source), source = source, wanted = true} end
 	end)
-	local unmounted = fs.unmount(data)
-	if not ok or not unmounted then return nil, "bad_zip" end
-	return entry, problem
 end
 
 local function new_entry(entry, entries)
@@ -234,6 +273,44 @@ function store.import_release(bytes, entries, repository, tag, replacing)
 	return new_entry(entry, entries)
 end
 
+function store.import_manager(bytes, entry, tag)
+	if not entry.manager or entry.pending_release or not github.valid_tag(tag)
+		or github.compare_versions(entry.release.tag, tag) ~= -1
+	then
+		return nil, "github_version"
+	end
+	if type(bytes) ~= "string" or bytes:sub(1, 4) ~= "PK\3\4" then return nil, "github_layout" end
+	local files = read_archive(bytes, function()
+		local sources, size = {}, 0
+		walk(zip_mount, function(file, info)
+			local path = file:sub(#zip_mount + 2)
+			assert((path == manager_title or path:match("^src/mod_manager/[a-z][a-z0-9_]*%.lua$"))
+				and valid_path(path, true), "invalid manager path")
+			size = size + info.size
+			assert(size <= store.zip_limit, "manager ZIP is too large")
+			sources[path] = archive_source(file, info, path)
+		end)
+		for _, path in ipairs(manager_core) do assert(sources[path], "missing manager file: " .. path) end
+		local version, local_build = manager_version(sources[manager_title])
+		assert(version == tag and not local_build, "manager version does not match the release")
+		return sources
+	end)
+	if not files then return nil, "github_layout" end
+	if installed_digest(manager_title) ~= entry.manager_digest then return nil, "github_changed" end
+
+	local before, paths = {}, {}
+	for path in pairs(files) do
+		local hash = installed_digest(path)
+		if not hash and stamp(path) then return nil, "github_changed" end
+		before[path] = hash or false
+		paths[#paths + 1] = path
+	end
+	table.sort(paths)
+	entry.manager_update = {files = files, before = before, paths = paths}
+	entry.pending_release = {tag = tag}
+	return entry
+end
+
 function store.changed(entry)
 	return entry.removing or entry.source ~= nil or entry.pending_release ~= nil or entry.wanted ~= (entry.active ~= nil)
 end
@@ -256,8 +333,10 @@ end
 function store.apply(entries)
 	local pending = {}
 	for _, entry in pairs(entries) do
-		if store.changed(entry) then pending[#pending + 1] = entry end
+		if not entry.manager and store.changed(entry) then pending[#pending + 1] = entry end
 	end
+	local manager = entries[manager_title]
+	local update = manager and manager.manager_update
 	table.sort(pending, function(a, b) return a.path < b.path end)
 	local moved, temporary, deletions = {}, {}, {}
 	local function relocate(from, to)
@@ -276,6 +355,13 @@ function store.apply(entries)
 		relocate(from, to)
 	end
 	local ok, reason = pcall(function()
+		if update then
+			for _, path in ipairs(update.paths) do
+				local before = update.before[path]
+				assert((before and installed_digest(path) == before) or (not before and not stamp(path)),
+					"manager file changed: " .. path)
+			end
+		end
 		for _, entry in ipairs(pending) do
 			assert(not (entry.active and entry.stored), entry.path)
 			assert(stamp(entry.path) == entry.active and stamp(disabled .. entry.path) == entry.stored,
@@ -305,6 +391,12 @@ function store.apply(entries)
 			if entry.pending_release and not entry.removing then
 				local origin = entry.pending_release
 				write(("%s\n%s\n%s\n"):format(origin.repository, origin.tag, origin.digest), record)
+			end
+		end
+		if update then
+			for _, path in ipairs(update.paths) do
+				if update.before[path] then stash(path) end
+				write(update.files[path], path)
 			end
 		end
 	end)

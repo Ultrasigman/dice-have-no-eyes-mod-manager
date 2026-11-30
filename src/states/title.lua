@@ -1,4 +1,5 @@
 -- Mod Name: Mod Manager
+-- Mod Version: v0.1.5-local
 local entry_path = "src/states/title.lua"
 
 local function little_endian(bytes, position, size)

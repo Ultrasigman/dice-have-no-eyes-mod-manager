@@ -9,6 +9,7 @@ local text = {
 		title = "Mods", back = "Back", import = "Choose ZIP…", apply = "Apply and restart",
 		drop = "Drop a mod ZIP here to import it.", empty = "No mods installed.",
 		on = "Enabled", off = "Disabled", enable = "Will enable", disable = "Will disable",
+		manager_installed = "Installed", manager_local = "Local build",
 		build_mismatch = "Different game build. Errors may occur.",
 		undo = "Undo", removing = "Will remove", remove_count = "Mods to remove — %d.",
 		conflict = "File conflict", imported = "Ready to import", pending = "Pending changes: %d",
@@ -46,6 +47,7 @@ local text = {
 		title = "Моды", back = "Назад", import = "Выбрать ZIP…", apply = "Применить и перезапустить",
 		drop = "Перетащи сюда ZIP с модом.", empty = "Моды пока не установлены.",
 		on = "Включён", off = "Выключен", enable = "Включится", disable = "Выключится",
+		manager_installed = "Установлен", manager_local = "Локальная сборка",
 		build_mismatch = "Другая сборка игры. Возможны ошибки.",
 		undo = "Отменить", removing = "Будет удалён", remove_count = "Файлы модов к удалению — %d.",
 		conflict = "Конфликт файлов", imported = "Готов к импорту", pending = "Изменения: %d",
@@ -200,7 +202,7 @@ function state:toggle_removal(entry)
 	self.focus = entry.path
 	if entry.source or entry.pending_release then
 		if entry.active or entry.stored then
-			entry.source, entry.pending_release = nil, nil
+			entry.source, entry.pending_release, entry.manager_update = nil, nil, nil
 		else
 			self.entries[entry.path] = nil
 			self.focus = nil
@@ -374,7 +376,11 @@ function state:finish_update(job, result)
 			end
 		else
 			local updated
-			updated, reason = store.import_release(release.bytes, self.entries, entry.release.repository, release.tag, entry)
+			if entry.manager then
+				updated, reason = store.import_manager(release.bytes, entry, release.tag)
+			else
+				updated, reason = store.import_release(release.bytes, self.entries, entry.release.repository, release.tag, entry)
+			end
 			if updated then self.status = "update_actions" end
 		end
 	end
@@ -526,7 +532,10 @@ function state:build()
 	local has_mismatch = next(mismatches) ~= nil
 	local page_size = has_mismatch and 4 or 5
 	local row_height = math.min(has_mismatch and 74 or 64, (h - 203) / page_size - 5)
-	table.sort(rows, function(a, b) return a.path < b.path end)
+	table.sort(rows, function(a, b)
+		if a.manager ~= b.manager then return a.manager == true end
+		return a.path < b.path
+	end)
 	self.pages = math.max(1, math.ceil(#rows / page_size))
 	for index, entry in ipairs(rows) do
 		if entry.path == self.focus then self.page = math.ceil(index / page_size) end
@@ -561,7 +570,7 @@ function state:build()
 		local row = add(button(self, {
 			x = left, y = y, width = row_width, height = row_height,
 			click = function()
-				if conflicted then return end
+				if conflicted or entry.manager then return end
 				if entry.removing then
 					entry.removing = false
 				else
@@ -579,6 +588,8 @@ function state:build()
 					value = l.removing
 				elseif entry.pending_release and (entry.active or entry.stored) then
 					value = l.update_staged:format(entry.pending_release.tag)
+				elseif entry.manager then
+					value = l.manager_installed
 				elseif entry.source and entry.wanted then
 					value = l.imported
 				elseif store.changed(entry) then
@@ -588,7 +599,11 @@ function state:build()
 				local name = release and (entry.name .. " " .. release.tag) or entry.name
 				file_label(name, 12, 6, rw - 214, 16)
 				lg.setColor(0.77, 0.72, 0.84, 1)
-				file_label(entry.path, 12, 25, rw - 214, 12)
+				if entry.manager then
+					if entry.local_build then label(l.manager_local, 12, 25, rw - 214, 12) end
+				else
+					file_label(entry.path, 12, 25, rw - 214, 12)
+				end
 				if mismatches[entry.path] then
 					lg.setColor(1, 0.76, 0.65, 1)
 					label(l.build_mismatch, 12, 57, rw - 220, 12)
@@ -610,13 +625,14 @@ function state:build()
 		local release = entry.release or entry.pending_release
 		if release then actions.link = repository_button(self, release.repository, left + 12, y + 39, row_width - 220) end
 		if not busy and entry.available and update_eligible(entry) then
+			local update_label = l.update_to:format(entry.available.tag)
 			actions.update = button(self, {
 				x = left + row_width - 205, y = y + row_height - 25, width = 191, height = 21, order = 2,
 				click = function() self:request_updates("update", entry) end,
-				draw = function(w) label(l.update_to:format(entry.available.tag), 0, 4, w, 12, "center") end,
+				draw = function(w) label(update_label, 0, 4, w, 12, "center") end,
 			})
 		end
-		if not conflicted then
+		if not conflicted and (undo or not entry.manager) then
 			local x, button_y = left + width - remove_width, y + (row_height - 30) / 2
 			local click = function() self:toggle_removal(entry) end
 			if undo then

@@ -28,7 +28,12 @@ jobs:
         shell: bash
         run: |
           git cat-file -e "$GITHUB_SHA:src/states/title.lua"
-          git archive --format=zip --output="$RUNNER_TEMP/Mod-Manager-$VERSION.zip" "$GITHUB_SHA" src/
+          stage=$(mktemp -d "$RUNNER_TEMP/mod-manager.XXXXXX")
+          git archive "$GITHUB_SHA" src/ | tar -xf - -C "$stage"
+          title="$stage/src/states/title.lua"
+          grep -Eq '^-- Mod Version: v[0-9]+\.[0-9]+\.[0-9]+-local$' "$title"
+          sed -i "s/^-- Mod Version: .*$/-- Mod Version: $VERSION/" "$title"
+          (cd "$stage" && python3 -m zipfile -c "$RUNNER_TEMP/Mod-Manager-$VERSION.zip" src)
 
       - name: Publish the GitHub release
         shell: bash
