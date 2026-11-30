@@ -1,8 +1,4 @@
 -- Mod Name: Mod Manager
-local supported_builds = {
-	["2026.11.27-76d72f4"] = true,
-	["2026.11.30-aa562bc"] = true,
-}
 local entry_path = "src/states/title.lua"
 
 local function little_endian(bytes, position, size)
@@ -105,14 +101,10 @@ local function prepare(source)
 end
 
 local source = original_title()
-if supported_builds[BUILD_ID] then
-	local ok, title = pcall(prepare, source)
-	if ok then
-		print("Mod Manager enabled for " .. BUILD_ID)
-		return title
-	end
-	print("Mod Manager skipped: " .. tostring(title))
-else
-	print("Mod Manager uses the original title for build " .. tostring(BUILD_ID))
+local ok, title = pcall(prepare, source)
+if ok then
+	print("Mod Manager enabled for " .. tostring(BUILD_ID))
+	return title
 end
+print("Mod Manager skipped: " .. tostring(title))
 return assert(loadstring(source, "@" .. entry_path))(...)

@@ -113,12 +113,30 @@ local function name_of(path, source)
 	return legacy or path:match("[^/]+$")
 end
 
+local function declared_build(source)
+	if not source then return end
+	local declaration = "[ \t]*local[ \t]+supported_build[ \t]*=[ \t]*(['\"])([%w%.%-]+)%1"
+	local _, build = source:match("^" .. declaration)
+	if not build then _, build = source:match("\n" .. declaration) end
+	return build
+end
+
+function store.build_mismatch(entry)
+	local build = entry.build
+	if entry.source then build = declared_build(entry.source) end
+	return build ~= nil and build ~= BUILD_ID
+end
+
 local function scan_entry(entries, path, active)
 	if not valid_path(path) then return end
 	local location = (active and "" or disabled) .. path
 	if not is_local(location) then return end
 	local entry = entries[path] or {path = path}
-	entry.name = name_of(path, fs.read(location, header_limit + 1))
+	if active or not entry.active then
+		local source = fs.read(location, lua_limit + 1)
+		entry.name = name_of(path, source)
+		entry.build = declared_build(source)
+	end
 	entry[active and "active" or "stored"] = stamp(location)
 	entry.wanted = entry.active ~= nil
 	entries[path] = entry
@@ -146,7 +164,7 @@ function store.scan()
 	return entries
 end
 
-local function import_archive(bytes, check_build)
+local function import_archive(bytes)
 	if type(bytes) ~= "string" or #bytes < 22 or #bytes > store.zip_limit or fs.getInfo(zip_mount) then
 		return nil, "bad_zip"
 	end
@@ -163,10 +181,6 @@ local function import_archive(bytes, check_build)
 			assert(#source == info.size, "incomplete ZIP entry")
 		end)
 		if not source or source:byte(1) == 27 or not loadstring(source, "@" .. path) then return nil, "bad_zip" end
-		if check_build then
-			local _, build = ("\n" .. source):match("\n[ \t]*local[ \t]+supported_build[ \t]*=[ \t]*(['\"])([%w%.%-]+)%1")
-			if build and build ~= BUILD_ID then return nil, "github_build" end
-		end
 		return {path = path, name = name_of(path, source), source = source, wanted = true}
 	end)
 	local unmounted = fs.unmount(data)
@@ -182,7 +196,7 @@ local function new_entry(entry, entries)
 end
 
 function store.import_zip(bytes, entries)
-	local entry, reason = import_archive(bytes, false)
+	local entry, reason = import_archive(bytes)
 	if not entry then return nil, reason end
 	return new_entry(entry, entries)
 end
@@ -194,8 +208,8 @@ function store.import_release(bytes, entries, repository, tag, replacing)
 	then
 		return nil, "github_layout"
 	end
-	local entry, reason = import_archive(bytes, true)
-	if not entry then return nil, reason == "bad_zip" and "github_layout" or reason end
+	local entry = import_archive(bytes)
+	if not entry then return nil, "github_layout" end
 	local path = entry.path
 	local current = entries[path]
 	local release = {repository = repository, tag = tag, digest = digest(entry.source)}

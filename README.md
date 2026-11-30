@@ -1,6 +1,6 @@
 # Mod Manager
 
-Manage local Lua mods from **Mods** in the Dice Have No Eyes main menu. Compatible with builds `2026.11.27-76d72f4` and `2026.11.30-aa562bc`.
+Manage local Lua mods from **Mods** in the Dice Have No Eyes main menu. The manager checks the title screen's patch points on startup and loads the original title if the patch fails.
 
 ## Install
 
@@ -21,9 +21,11 @@ Set the display name in a UTF-8 comment at the top of the mod's Lua file.
 
 The manager also recognizes the older heading `-- My Mod for Dice Have No Eyes.` and uses the file name when it finds no heading.
 
-To import from GitHub, choose **Import from GitHub**, paste the public repository URL, and select **Check and import**. The manager downloads the one installation ZIP attached to the latest published release. The ZIP must contain one Lua source file at its game-relative path under `src/`. Its limit is 4 MiB, and the Lua file limit is 2 MiB. The manager checks the ZIP size and GitHub's SHA-256 digest when available, the Lua syntax, and any literal `local supported_build` declaration. Install code from authors you trust.
+To import from GitHub, choose **Import from GitHub**, paste the public repository URL, and select **Check and import**. The manager downloads the one installation ZIP attached to the latest published release. The ZIP must contain one Lua source file at its game-relative path under `src/`. Its limit is 4 MiB, and the Lua file limit is 2 MiB. The manager checks the ZIP size, GitHub's SHA-256 digest when available, and the Lua syntax. Install code from authors you trust.
 
 GitHub imports show the installed release tag and a link to their repository. Select **Check for updates** to compare the latest published releases, then **Update to …** or **Update all** to download selected updates. The list shows timeouts and other failures beside the affected mod. Confirm **Apply and restart** to finish. A disabled mod stays disabled when updated.
+
+A mod can declare its tested game build as `local supported_build = "2026.11.27-76d72f4"`. The list shows a warning when that build differs from the running game's `BUILD_ID`, including for pending imports and updates. You can still install, update, and enable the mod. Enabled mods in this project attempt their patches and fall back to the original code if patch preparation fails.
 
 For a copy installed with an earlier manager version or from a ZIP, import it from GitHub to link the repository if the installed Lua file exactly matches the release. The manager records the repository, release tag, and Lua hash under `mod-manager/releases/src/`. A locally changed file must match the release again before it can be linked.
 

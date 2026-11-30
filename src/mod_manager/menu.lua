@@ -3,13 +3,13 @@ local platform = require("src.mod_manager.platform")
 local github = require("src.mod_manager.github")
 local utf8 = require("utf8")
 local state = {}
-local page_size = 5
 
 local text = {
 	en = {
 		title = "Mods", back = "Back", import = "Choose ZIP…", apply = "Apply and restart",
 		drop = "Drop a mod ZIP here to import it.", empty = "No mods installed.",
 		on = "Enabled", off = "Disabled", enable = "Will enable", disable = "Will disable",
+		build_mismatch = "Different game build. Errors possible.",
 		undo = "Undo", removing = "Will remove", remove_count = "Mods to remove — %d.",
 		conflict = "File conflict", imported = "Ready to import", pending = "Pending changes: %d",
 		restart = "Restart game?", restart_message = "Restart the game to apply the selected changes.",
@@ -31,7 +31,6 @@ local text = {
 		github_large = "The release ZIP exceeds 4 MiB.",
 		github_layout = "The release ZIP must contain one Lua source file at its game path under src/.",
 		github_integrity = "The downloaded ZIP does not match the published release file.",
-		github_build = "The mod declares a different game build.",
 		github_ready = "Release verified. Apply and restart to install it.",
 		check_updates = "Check for updates", update_all = "Update all", update_to = "Update to %s",
 		update_staged = "Ready for %s", update_checking = "Checking…", update_downloading = "Downloading…",
@@ -39,7 +38,7 @@ local text = {
 		update_actions = "The downloaded updates will be installed after restarting.",
 		update_error = "Check failed", update_timeout = "Timed out", update_network = "Network error",
 		update_limited = "GitHub rate limit", update_changed = "File changed locally",
-		update_incompatible = "Incompatible game build", update_unavailable = "Release unavailable",
+		update_unavailable = "Release unavailable",
 		update_failed = "Download failed", update_zip = "Invalid release ZIP", update_version = "Unrecognized version",
 		github_timeout = "The GitHub request timed out. Try again later.",
 	},
@@ -47,6 +46,7 @@ local text = {
 		title = "Моды", back = "Назад", import = "Выбрать ZIP…", apply = "Применить и перезапустить",
 		drop = "Перетащи сюда ZIP с модом.", empty = "Моды пока не установлены.",
 		on = "Включён", off = "Выключен", enable = "Включится", disable = "Выключится",
+		build_mismatch = "Другая сборка игры. Возможны ошибки.",
 		undo = "Отменить", removing = "Будет удалён", remove_count = "Файлы модов к удалению — %d.",
 		conflict = "Конфликт файлов", imported = "Готов к импорту", pending = "Изменения: %d",
 		restart = "Перезапустить игру?", restart_message = "Для применения изменений нужно перезапустить игру.",
@@ -68,7 +68,6 @@ local text = {
 		github_large = "ZIP релиза больше 4 МиБ.",
 		github_layout = "В ZIP релиза нужен один исходный Lua-файл по игровому пути внутри src/.",
 		github_integrity = "Скачанный ZIP не совпадает с опубликованным файлом релиза.",
-		github_build = "Мод рассчитан на другую сборку игры.",
 		github_ready = "Релиз проверен. Примени изменения и перезапусти игру, чтобы установить его.",
 		check_updates = "Проверить обновления", update_all = "Обновить все", update_to = "Обновить до %s",
 		update_staged = "Готово к %s", update_checking = "Проверяем…", update_downloading = "Скачиваем…",
@@ -76,7 +75,7 @@ local text = {
 		update_actions = "Скачанные обновления установятся после перезапуска.",
 		update_error = "Ошибка проверки", update_timeout = "Тайм-аут", update_network = "Ошибка сети",
 		update_limited = "Лимит GitHub", update_changed = "Файл изменён вручную",
-		update_incompatible = "Другая сборка игры", update_unavailable = "Релиз недоступен",
+		update_unavailable = "Релиз недоступен",
 		update_failed = "Ошибка загрузки", update_zip = "Некорректный ZIP", update_version = "Неизвестный формат версии",
 		github_timeout = "GitHub не ответил вовремя. Попробуй позже.",
 	},
@@ -307,7 +306,7 @@ end
 local update_errors = {
 	github_timeout = "update_timeout", github_network = "update_network", github_limit = "update_limited",
 	github_public = "update_unavailable", github_no_release = "update_unavailable", github_address = "update_unavailable",
-	github_build = "update_incompatible", github_changed = "update_changed", github_update_path = "update_zip",
+	github_changed = "update_changed", github_update_path = "update_zip",
 	github_layout = "update_zip", github_release_zip = "update_zip", github_integrity = "update_zip",
 	github_large = "update_zip", github_version = "update_version",
 }
@@ -519,9 +518,14 @@ function state:build()
 
 	local width = math.min(w - 64, 680)
 	local left = (w - width) / 2
-	local row_height = math.min(64, (h - 203) / page_size - 5)
-	local rows = {}
-	for _, entry in pairs(self.entries) do rows[#rows + 1] = entry end
+	local rows, mismatches = {}, {}
+	for _, entry in pairs(self.entries) do
+		rows[#rows + 1] = entry
+		if store.build_mismatch(entry) then mismatches[entry.path] = true end
+	end
+	local has_mismatch = next(mismatches) ~= nil
+	local page_size = has_mismatch and 4 or 5
+	local row_height = math.min(has_mismatch and 74 or 64, (h - 203) / page_size - 5)
 	table.sort(rows, function(a, b) return a.path < b.path end)
 	self.pages = math.max(1, math.ceil(#rows / page_size))
 	for index, entry in ipairs(rows) do
@@ -585,6 +589,10 @@ function state:build()
 				file_label(name, 12, 6, rw - 214, 16)
 				lg.setColor(0.77, 0.72, 0.84, 1)
 				file_label(entry.path, 12, 25, rw - 214, 12)
+				if mismatches[entry.path] then
+					lg.setColor(1, 0.76, 0.65, 1)
+					label(l.build_mismatch, 12, 57, rw - 220, 12)
+				end
 				if entry.removing then
 					lg.setColor(1, 0.72, 0.65, 1)
 				else
